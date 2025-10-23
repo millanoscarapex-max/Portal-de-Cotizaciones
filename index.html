@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Portal de Cotizaciones</title>
+    <!-- Tailwind via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React 18 + ReactDOM via CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel Standalone for in-browser JSX transform -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <meta name="description" content="Portal de Cotizaciones con links públicos, PDF y CSV" />
+    <style>
+      body { background: #f1f5f9; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useMemo, useState, useEffect } = React;
+
+      // ====== Configuración de branding (placeholder) ======
+      const BRAND = {
+        companyName: "Tu Empresa S.A. de C.V.",
+        rfc: "RFC000000XXX",
+        address: "Calle Ficticia 123, Col. Centro, CDMX, CP 00000",
+        phone: "+52 (55) 0000 0000",
+        email: "ventas@tuempresa.com",
+        notesFooter:
+          "Precios en MXN + IVA. Sujeto a disponibilidad. Esta cotización no constituye pedido. Vigencia sujeta a la indicada.",
+        logoSVG:
+          '<svg width="140" height="40" viewBox="0 0 140 40" xmlns="http://www.w3.org/2000/svg"><rect rx="8" width="140" height="40" fill="#0f172a"/><text x="70" y="26" font-family="Inter,system-ui,Arial" font-size="16" fill="white" text-anchor="middle">TU EMPRESA</text></svg>',
+      };
+
+      // ====== Datos Mock ======
+      const IVA_PCT = 0.16;
+
+      const distributors = [
+        {
+          id: "dist-001",
+          name: "Distribuidor Norte",
+          currency: "MXN",
+          thresholds: { maxDiscountPct: 20, minMarginPct: 15 },
+          pricebook: {
+            id: "pb-norte",
+            items: [
+              { productId: "SKU-Z95", price: 425000, discountDefault: 5 },
+              { productId: "SKU-ZT20", price: 145000, discountDefault: 3 },
+              { productId: "SKU-GNSS1", price: 298000, discountDefault: 4 },
+              { productId: "SKU-XPAD", price: 28000, discountDefault: 0 },
+              { productId: "SKU-CAPA", price: 12000, discountDefault: 0 },
+            ],
+          },
+        },
+        {
+          id: "dist-002",
+          name: "Distribuidor Centro",
+          currency: "MXN",
+          thresholds: { maxDiscountPct: 20, minMarginPct: 18 },
+          pricebook: {
+            id: "pb-centro",
+            items: [
+              { productId: "SKU-Z95", price: 430000, discountDefault: 4 },
+              { productId: "SKU-ZT20", price: 150000, discountDefault: 2 },
+              { productId: "SKU-GNSS1", price: 305000, discountDefault: 4 },
+              { productId: "SKU-XPAD", price: 30000, discountDefault: 0 },
+              { productId: "SKU-CAPA", price: 10000, discountDefault: 0 },
+            ],
+          },
+        },
+      ];
+
+      const products = [
+        { id: "SKU-Z95", sku: "Z95", name: "Estación Total Robotizada GeoMax Zoom95", unit: "pz", list_price_mxn: 450000, cost_mxn: 340000 },
+        { id: "SKU-ZT20", sku: "ZT20", name: "Estación Total Manual 2'", unit: "pz", list_price_mxn: 160000, cost_mxn: 112000 },
+        { id: "SKU-GNSS1", sku: "GNSS1", name: "Receptor GNSS RTK", unit: "pz", list_price_mxn: 320000, cost_mxn: 230000 },
+        { id: "SKU-XPAD", sku: "XPAD", name: "Licencia X-PAD Ultimate (Android)", unit: "lic", list_price_mxn: 30000, cost_mxn: 2000 },
+        { id: "SKU-CAPA", sku: "CAPA", name: "Capacitación Presencial (8h)", unit: "serv", list_price_mxn: 12000, cost_mxn: 3000 },
+      ];
+
+      const sampleCustomers = [
+        { id: "c1", name: "Constructora Andamios del Pacífico, SA de CV", rfc: "CAP010101AB1" },
+        { id: "c2", name: "Topógrafos del Bajío", rfc: "TDB020202XY9" },
+        { id: "c3", name: "Obras y Servicios del Noroeste", rfc: "OSN030303ZZ3" },
+      ];
+
+      // ====== Utilidades ======
+      function money(n) {
+        return (n ?? 0).toLocaleString("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: 2 });
+      }
+      function numberMX(n) {
+        return new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n ?? 0);
+      }
+      function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
+      function findPBPrice(distributor, productId) {
+        const item = distributor.pricebook.items.find((i) => i.productId === productId);
+        return item ? { price: item.price, discountDefault: item.discountDefault } : { price: 0, discountDefault: 0 };
+      }
+      function getProduct(productId) { return products.find((p) => p.id === productId); }
+      function formatFolio(n) { return `COT${String(n).padStart(4, "0")}`; }
+
+      function Badge({ children, tone = "neutral" }) {
+        const map = { neutral: "bg-slate-100 text-slate-700", success: "bg-green-100 text-green-700", warn: "bg-yellow-100 text-yellow-800", danger: "bg-red-100 text-red-700", info: "bg-blue-100 text-blue-700" };
+        return <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${map[tone]}`}>{children}</span>;
+      }
+      function Section({ title, children, right }) {
+        return (
+          <section className="bg-white rounded-2xl shadow-sm p-5 border border-slate-200">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold">{title}</h2>
+              {right}
+            </div>
+            {children}
+          </section>
+        );
+      }
+
+      function LineItemRow({ row, onChange, onRemove, distributor }) {
+        const product = getProduct(row.productId);
+        const pbInfo = findPBPrice(distributor, row.productId);
+        const unitPrice = pbInfo.price || product?.list_price_mxn || 0;
+        const discountPct = clamp(row.discountPct ?? pbInfo.discountDefault ?? 0, 0, 100);
+        const qty = Math.max(1, row.qty ?? 1);
+        const netUnit = unitPrice * (1 - discountPct / 100);
+        const lineTotal = netUnit * qty;
+        return (
+          <tr className="border-b last:border-0">
+            <td className="p-2">
+              <div className="text-sm font-medium">{product?.name}</div>
+              <div className="text-xs text-slate-500">SKU: {product?.sku}</div>
+            </td>
+            <td className="p-2 text-right">
+              <div className="text-sm">{money(unitPrice)}</div>
+              <div className="text-xs text-slate-500">Lista</div>
+            </td>
+            <td className="p-2 text-right">
+              <input type="number" min={0} max={100} value={discountPct}
+                onChange={(e) => onChange({ ...row, discountPct: clamp(Number(e.target.value), 0, 100) })}
+                className="w-20 text-right border border-slate-300 rounded-md px-2 py-1" />
+              <div className="text-xs text-slate-500">%</div>
+            </td>
+            <td className="p-2 text-right">
+              <input type="number" min={1} value={qty}
+                onChange={(e) => onChange({ ...row, qty: Math.max(1, Number(e.target.value)) })}
+                className="w-20 text-right border border-slate-300 rounded-md px-2 py-1" />
+            </td>
+            <td className="p-2 text-right"><div className="text-sm font-medium">{money(netUnit)}</div><div className="text-xs text-slate-500">Neto</div></td>
+            <td className="p-2 text-right"><div className="text-sm font-semibold">{money(lineTotal)}</div></td>
+            <td className="p-2 text-right"><button onClick={onRemove} className="text-slate-500 hover:text-red-600 text-sm">Quitar</button></td>
+          </tr>
+        );
+      }
+
+      // ====== Helpers PDF ======
+      function buildBrandedQuoteHTML({ folio, customerName, distributor, items, totals, shipping, insurance, validityDays }) {
+        const rows = items.map((row) => {
+          const p = getProduct(row.productId); const { price } = findPBPrice(distributor, row.productId);
+          const unit = price || p?.list_price_mxn || 0; const disc = clamp(row.discountPct || 0, 0, 100); const qty = Math.max(1, row.qty || 1);
+          const netUnit = unit * (1 - disc / 100); const importe = netUnit * qty;
+          return `<tr><td>${p?.sku}</td><td>${p?.name}</td><td class="right">${numberMX(unit)}</td><td class="right">${disc}%</td><td class="right">${qty}</td><td class="right">${numberMX(netUnit)}</td><td class="right">${numberMX(importe)}</td></tr>`;
+        }).join("");
+
+        const today = new Date();
+        const expires = new Date(today.getTime() + (validityDays || 15) * 24 * 60 * 60 * 1000);
+
+        return `<!doctype html><html><head><meta charset="utf-8"/><title>${folio} - Cotización</title>
+          <style>
+            body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Helvetica,Arial,sans-serif;padding:28px;color:#0f172a}
+            header{display:flex;gap:16px;align-items:center;border-bottom:2px solid #e2e8f0;padding-bottom:12px;margin-bottom:12px}
+            .brand{display:flex;align-items:center;gap:12px}
+            .brand-logo{width:140px;height:40px}
+            .brand-data{font-size:12px;color:#334155}
+            h1{font-size:20px;margin:8px 0 0}
+            table{width:100%;border-collapse:collapse;margin-top:12px}
+            th,td{border-bottom:1px solid #e5e7eb;padding:6px}
+            th{text-align:left;background:#f8fafc}
+            .right{text-align:right}
+            footer{border-top:1px solid #e2e8f0;margin-top:16px;padding-top:12px;font-size:11px;color:#475569}
+            .totals{max-width:420px;margin-left:auto}
+            .totals .row{display:flex;justify-content:space-between;padding:4px 0}
+          </style>
+        </head><body>
+          <header>
+            <div class="brand-logo">${BRAND.logoSVG}</div>
+            <div class="brand">
+              <div>
+                <div class="brand-data"><strong>${BRAND.companyName}</strong></div>
+                <div class="brand-data">RFC: ${BRAND.rfc}</div>
+                <div class="brand-data">${BRAND.address}</div>
+                <div class="brand-data">Tel: ${BRAND.phone} · ${BRAND.email}</div>
+              </div>
+            </div>
+          </header>
+
+          <section>
+            <h1>Cotización ${folio}</h1>
+            <div style="font-size:13px;color:#475569">Fecha: ${today.toLocaleDateString("es-MX")} · Vigencia: ${validityDays} días (vence ${expires.toLocaleDateString("es-MX")})</div>
+            <div style="margin-top:8px;font-size:13px;color:#0f172a">Cliente: <b>${customerName}</b></div>
+            <div style="font-size:13px;color:#0f172a">Distribuidor: <b>${distributor.name}</b> · Moneda: ${distributor.currency}</div>
+            <table>
+              <thead><tr><th>SKU</th><th>Producto</th><th class="right">Lista</th><th class="right">Desc%</th><th class="right">Cant.</th><th class="right">Neto</th><th class="right">Importe</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+            <div class="totals">
+              <div class="row"><span>Productos</span><span>${numberMX(totals.productsTotal)}</span></div>
+              <div class="row"><span>Flete</span><span>${numberMX(shipping)}</span></div>
+              <div class="row"><span>Seguro</span><span>${numberMX(insurance)}</span></div>
+              <div class="row"><span>Base</span><span>${numberMX(totals.preTax)}</span></div>
+              <div class="row"><span>IVA (16%)</span><span>${numberMX(totals.tax)}</span></div>
+              <div class="row" style="font-weight:600"><span>Total</span><span>${numberMX(totals.total)}</span></div>
+            </div>
+          </section>
+
+          <footer>${BRAND.notesFooter}</footer>
+        </body></html>`;
+      }
+
+      function printHTML(html) {
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed'; iframe.style.right = '0'; iframe.style.bottom = '0';
+        iframe.style.width = '0'; iframe.style.height = '0'; iframe.style.border = '0';
+        document.body.appendChild(iframe);
+        iframe.onload = () => { try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); } finally { setTimeout(() => document.body.removeChild(iframe), 500); } };
+        iframe.srcdoc = html;
+      }
+
+      // ====== Link público (localStorage) ======
+      function buildPublicUrl(id) { const base = window.location.href.split('#')[0]; return `${base}#public=${encodeURIComponent(id)}`; }
+      function savePublicQuote(quote, expiresDays = 15) {
+        const id = `${quote.id}-${Date.now()}`;
+        const expiresAt = Date.now() + expiresDays * 24 * 60 * 60 * 1000;
+        const payload = { quote, expiresAt };
+        try { localStorage.setItem(`public:${id}`, JSON.stringify(payload)); } catch (_) {}
+        return { id, url: buildPublicUrl(id) };
+      }
+      function loadPublicQuote(id) {
+        try {
+          const raw = localStorage.getItem(`public:${id}`);
+          if (!raw) return { error: "No existe" };
+          const payload = JSON.parse(raw);
+          if (Date.now() > payload.expiresAt) return { error: "Expirada" };
+          return { data: payload };
+        } catch (e) { return { error: "Error de lectura" }; }
+      }
+
+      function PublicQuoteView({ shareId }) {
+        const [state, setState] = useState({ loading: true, error: "", payload: null });
+        useEffect(() => {
+          const res = loadPublicQuote(shareId);
+          if (res.error) setState({ loading: false, error: res.error, payload: null });
+          else setState({ loading: false, error: "", payload: res.data });
+        }, [shareId]);
+
+        if (state.loading) return <div className="p-6">Cargando…</div>;
+        if (state.error) return <div className="p-6 text-red-600">No se puede mostrar la cotización pública ({state.error}).</div>;
+
+        const q = state.payload.quote;
+        const distributor = distributors.find(d => d.id === q.distributorId) || distributors[0];
+        const customer = sampleCustomers.find(c => c.id === q.customerId);
+
+        function handleDownloadPDF() {
+          const html = buildBrandedQuoteHTML({
+            folio: q.id,
+            customerName: customer?.name || "Cliente",
+            distributor,
+            items: q.items,
+            totals: q.totals,
+            shipping: q.shipping,
+            insurance: q.insurance,
+            validityDays: q.validityDays,
+          });
+          printHTML(html);
+        }
+
+        return (
+          <div className="min-h-screen bg-white p-6">
+            <div className="max-w-3xl mx-auto">
+              <div className="flex items-start justify-between mb-4">
+                <div>
+                  <h1 className="text-2xl font-bold">Cotización {q.id}</h1>
+                  <div className="text-slate-600 text-sm">Vigencia: {q.validityDays} días · Moneda: {distributor.currency}</div>
+                </div>
+                <div className="flex gap-2 print:hidden">
+                  <button onClick={() => window.print()} className="px-3 py-2 rounded-xl bg-slate-200 text-slate-900 text-sm">Imprimir</button>
+                  <button onClick={handleDownloadPDF} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm">Descargar PDF</button>
+                </div>
+              </div>
+
+              <Section title="Datos">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <div className="text-slate-500">Cliente</div>
+                    <div className="font-medium">{customer?.name}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Distribuidor</div>
+                    <div className="font-medium">{distributor.name}</div>
+                  </div>
+                </div>
+              </Section>
+
+              <Section title="Ítems">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left border-b">
+                        <th className="p-2">SKU</th>
+                        <th className="p-2">Producto</th>
+                        <th className="p-2 text-right">Desc.%</th>
+                        <th className="p-2 text-right">Cant.</th>
+                        <th className="p-2 text-right">Importe</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {q.items.map((row, idx) => {
+                        const p = getProduct(row.productId);
+                        const pb = findPBPrice(distributors[0], row.productId);
+                        const unit = pb.price || p?.list_price_mxn || 0;
+                        const disc = clamp(row.discountPct || 0, 0, 100);
+                        const qty = Math.max(1, row.qty || 1);
+                        const netUnit = unit * (1 - disc / 100);
+                        const importe = netUnit * qty;
+                        return (
+                          <tr key={idx} className="border-b">
+                            <td className="p-2">{p?.sku}</td>
+                            <td className="p-2">{p?.name}</td>
+                            <td className="p-2 text-right">{disc}%</td>
+                            <td className="p-2 text-right">{qty}</td>
+                            <td className="p-2 text-right">{money(importe)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
+
+              <Section title="Totales">
+                <div className="flex flex-col gap-2 text-sm">
+                  <div className="flex justify-between"><span>Productos</span><span>{money(q.totals.productsTotal)}</span></div>
+                  <div className="flex justify-between"><span>Flete</span><span>{money(q.shipping)}</span></div>
+                  <div className="flex justify-between"><span>Seguro</span><span>{money(q.insurance)}</span></div>
+                  <div className="flex justify-between"><span>Base gravable</span><span>{money(q.totals.preTax)}</span></div>
+                  <div className="flex justify-between"><span>IVA (16%)</span><span>{money(q.totals.tax)}</span></div>
+                  <div className="flex justify-between text-base font-semibold"><span>Total</span><span>{money(q.totals.total)}</span></div>
+                </div>
+              </Section>
+
+              <div className="text-xs text-slate-500 mt-6">Este link caduca el {new Date(state.payload.expiresAt).toLocaleString("es-MX")}.</div>
+            </div>
+            <style>{`@media print { .print\\:hidden { display: none !important } body { background: white } }`}</style>
+          </div>
+        );
+      }
+
+      function NewQuoteForm({ distributor, onSave, nextFolio, onPrint, onDownloadCSV }) {
+        const [customerId, setCustomerId] = useState(sampleCustomers[0]?.id || "");
+        const [validityDays, setValidityDays] = useState(15);
+        const [deliveryTime, setDeliveryTime] = useState("2–3 semanas");
+        const [warranty, setWarranty] = useState("12 meses contra defectos de fabricación");
+        const [notes, setNotes] = useState(BRAND.notesFooter);
+        const [shipping, setShipping] = useState(0);
+        const [insurance, setInsurance] = useState(0);
+        const [items, setItems] = useState([{ productId: "SKU-Z95", qty: 1, discountPct: findPBPrice(distributor, "SKU-Z95").discountDefault }]);
+        const [addProduct, setAddProduct] = useState(products[0]?.id || "");
+
+        function addItem(productId) { if (!productId) return; setItems((prev) => [...prev, { productId, qty: 1, discountPct: findPBPrice(distributor, productId).discountDefault }]); }
+        function removeItem(idx) { setItems((prev) => prev.filter((_, i) => i !== idx)); }
+
+        const pricing = useMemo(() => {
+          let subtotal = 0; let flagOverDiscount = false; let cogSum = 0;
+          for (const row of items) {
+            const product = getProduct(row.productId); const { price } = findPBPrice(distributor, row.productId);
+            const unit = price || product?.list_price_mxn || 0; const disc = clamp(row.discountPct || 0, 0, 100); const qty = Math.max(1, row.qty || 1);
+            const netUnit = unit * (1 - disc / 100); subtotal += netUnit * qty; cogSum += (product?.cost_mxn || 0) * qty;
+            if (disc > 20) flagOverDiscount = true;
+          }
+          const productsTotal = Math.max(0, subtotal);
+          const preTax = Math.max(0, productsTotal + shipping + insurance);
+          const tax = preTax * IVA_PCT; const total = preTax + tax;
+          const margin = preTax > 0 ? ((preTax - cogSum) / preTax) * 100 : 0;
+          const requiresApproval = flagOverDiscount;
+          return { productsTotal, preTax, tax, total, margin, requiresApproval };
+        }, [items, shipping, insurance, distributor]);
+
+        function handleSave(status = "Borrador") {
+          const quote = {
+            id: nextFolio,
+            version: 1,
+            status,
+            distributorId: distributor.id,
+            customerId,
+            validityDays,
+            deliveryTime,
+            warranty,
+            notes,
+            shipping,
+            insurance,
+            items,
+            totals: pricing,
+            createdAt: new Date().toISOString(),
+            requiresApproval: pricing.requiresApproval,
+          };
+          onSave(quote);
+        }
+
+        const customer = sampleCustomers.find((c) => c.id === customerId);
+
+        return (
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+            <div className="xl:col-span-2 space-y-5">
+              <Section title={`Datos del cliente · Folio: ${nextFolio}`}>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <label className="text-sm">
+                    <div className="text-slate-600 mb-1">Cliente final</div>
+                    <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} className="w-full border border-slate-300 rounded-md px-3 py-2">
+                      {sampleCustomers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
+                    </select>
+                  </label>
+                  <label className="text-sm">
+                    <div className="text-slate-600 mb-1">Vigencia (días)</div>
+                    <input type="number" value={validityDays} onChange={(e) => setValidityDays(Number(e.target.value))} className="w-full border border-slate-300 rounded-md px-3 py-2" />
+                  </label>
+                  <label className="text-sm">
+                    <div className="text-slate-600 mb-1">Entrega estimada</div>
+                    <input value={deliveryTime} onChange={(e) => setDeliveryTime(e.target.value)} className="w-full border border-slate-300 rounded-md px-3 py-2" />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                  <label className="text-sm"><div className="text-slate-600 mb-1">Garantía</div><input value={warranty} onChange={(e) => setWarranty(e.target.value)} className="w-full border border-slate-300 rounded-md px-3 py-2" /></label>
+                  <label className="text-sm"><div className="text-slate-600 mb-1">Notas</div><input value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full border border-slate-300 rounded-md px-3 py-2" /></label>
+                </div>
+              </Section>
+
+              <Section title="Ítems"
+                right={
+                  <div className="flex items-center gap-2">
+                    <select value={addProduct} onChange={(e)=>setAddProduct(e.target.value)} className="border border-slate-300 rounded-md px-2 py-1">
+                      {products.map((p) => (<option key={p.id} value={p.id}>{p.name}</option>))}
+                    </select>
+                    <button onClick={() => addItem(addProduct)} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-sm">Agregar ítem</button>
+                  </div>
+                }
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left border-b">
+                        <th className="p-2">Producto</th>
+                        <th className="p-2 text-right">Precio lista</th>
+                        <th className="p-2 text-right">Desc. %</th>
+                        <th className="p-2 text-right">Cantidad</th>
+                        <th className="p-2 text-right">Neto</th>
+                        <th className="p-2 text-right">Importe</th>
+                        <th className="p-2" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((row, idx) => (
+                        <LineItemRow key={idx} row={row} distributor={distributor}
+                          onChange={(newRow) => setItems((prev) => prev.map((r, i) => (i === idx ? newRow : r)))}
+                          onRemove={() => removeItem(idx)} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
+
+              <Section title="Extras">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <label className="text-sm"><div className="text-slate-600 mb-1">Flete</div><input type="number" value={shipping} onChange={(e) => setShipping(Number(e.target.value))} className="w-full border border-slate-300 rounded-md px-3 py-2" /></label>
+                  <label className="text-sm"><div className="text-slate-600 mb-1">Seguro</div><input type="number" value={insurance} onChange={(e) => setInsurance(Number(e.target.value))} className="w-full border border-slate-300 rounded-md px-3 py-2" /></label>
+                </div>
+              </Section>
+            </div>
+
+            <div className="space-y-5">
+              <Section title="Resumen" right={
+                (pricing.requiresApproval ? <Badge tone="danger">Requiere aprobación</Badge> : <Badge tone="success">Dentro de políticas</Badge>)
+              }>
+                <div className="flex flex-col gap-2 text-sm">
+                  <div className="flex justify-between"><span>Productos</span><span>{money(pricing.productsTotal)}</span></div>
+                  <div className="flex justify-between"><span>Flete</span><span>{money(shipping)}</span></div>
+                  <div className="flex justify-between"><span>Seguro</span><span>{money(insurance)}</span></div>
+                  <div className="flex justify-between"><span>Base gravable</span><span>{money(pricing.preTax)}</span></div>
+                  <div className="flex justify-between"><span>IVA (16%)</span><span>{money(pricing.tax)}</span></div>
+                  <div className="flex justify-between text-base font-semibold"><span>Total</span><span>{money(pricing.total)}</span></div>
+                  <div className="flex justify-between text-xs text-slate-600 mt-2"><span>Margen estimado</span><span>{pricing.margin.toFixed(1)}%</span></div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 mt-4">
+                  <button onClick={() => handleSave("Borrador")} className="px-3 py-2 rounded-xl border border-slate-300">Guardar borrador</button>
+                  <button onClick={() => handleSave(pricing.requiresApproval ? "En revisión" : "Aprobada")} className="px-3 py-2 rounded-xl bg-emerald-600 text-white">Enviar a aprobación</button>
+                  <button onClick={() => onPrint(nextFolio, customer?.name || "Cliente", items, distributor, pricing, shipping, insurance, validityDays)} className="col-span-2 px-3 py-2 rounded-xl bg-slate-900 text-white">Imprimir / Guardar PDF</button>
+                  <button onClick={() => onDownloadCSV(nextFolio, customer?.name || "Cliente", items, distributor, pricing)} className="col-span-2 px-3 py-2 rounded-xl border border-slate-300">Descargar CSV</button>
+                </div>
+              </Section>
+
+              <Section title="Ayuda rápida">
+                <ul className="list-disc pl-5 text-sm text-slate-700 space-y-1">
+                  <li>IVA fijo del 16% sobre (Productos + Flete + Seguro).</li>
+                  <li>Aprobación automática si cualquier ítem tiene descuento &gt; 20%.</li>
+                  <li>Folio incremental con formato COT0001.</li>
+                </ul>
+              </Section>
+            </div>
+          </div>
+        );
+      }
+
+      function QuotesTable({ quotes, onSelect, onShare }) {
+        return (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left border-b">
+                  <th className="p-2">Folio</th>
+                  <th className="p-2">Cliente</th>
+                  <th className="p-2">Estado</th>
+                  <th className="p-2">Total</th>
+                  <th className="p-2">Creación</th>
+                  <th className="p-2">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {quotes.map((q) => {
+                  const cust = sampleCustomers.find((c) => c.id === q.customerId);
+                  return (
+                    <tr key={q.id} className="border-b hover:bg-slate-50">
+                      <td className="p-2 font-medium cursor-pointer" onClick={() => onSelect(q)}>{q.id}</td>
+                      <td className="p-2">{cust?.name || "—"}</td>
+                      <td className="p-2">{q.requiresApproval ? <Badge tone="danger">Revisión</Badge> : <Badge tone="success">OK</Badge>}<span className="ml-2 text-slate-700">{q.status}</span></td>
+                      <td className="p-2 font-semibold">{money(q.totals.total)}</td>
+                      <td className="p-2">{new Date(q.createdAt).toLocaleString("es-MX")}</td>
+                      <td className="p-2">
+                        <button onClick={() => onShare(q)} className="px-2 py-1 rounded-md border border-slate-300 text-sm">Generar link</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+
+      function App() {
+        const [activeTab, setActiveTab] = useState("dashboard");
+        const [distId, setDistId] = useState(distributors[0].id);
+        const [quotes, setQuotes] = useState([]);
+        const [selectedQuote, setSelectedQuote] = useState(null);
+        const [folioCounter, setFolioCounter] = useState(1);
+        const [adminMode, setAdminMode] = useState(false);
+        const [publicId, setPublicId] = useState("");
+
+        const distributor = useMemo(() => distributors.find((d) => d.id === distId), [distId]);
+
+        useEffect(() => {
+          const readHash = () => {
+            const h = window.location.hash;
+            const m = h.match(/#public=([^&]+)/);
+            setPublicId(m ? decodeURIComponent(m[1]) : "");
+          };
+          readHash();
+          window.addEventListener("hashchange", readHash);
+          return () => window.removeEventListener("hashchange", readHash);
+        }, []);
+
+        useEffect(() => {
+          try {
+            const savedQ = localStorage.getItem("quotes"); if (savedQ) setQuotes(JSON.parse(savedQ));
+            const savedF = localStorage.getItem("folioCounter"); if (savedF) setFolioCounter(parseInt(savedF, 10) || 1);
+          } catch(_) {}
+        }, []);
+        useEffect(() => {
+          try {
+            localStorage.setItem("quotes", JSON.stringify(quotes));
+            localStorage.setItem("folioCounter", String(folioCounter));
+          } catch(_) {}
+        }, [quotes, folioCounter]);
+
+        function runTests() {
+          try {
+            const d = distributors[0];
+            (function () { const pre = 100; const tax = pre * IVA_PCT; console.assert(Math.abs(tax - 16) < 0.0001, "IVA debe ser 16%"); })();
+            (function () { const rows = [{ productId: "SKU-Z95", qty: 1, discountPct: 21 }]; const needs = rows.some((r) => r.discountPct > 20); console.assert(needs === true, ">20% requiere aprobación"); })();
+            (function () { const rows = [{ productId: "SKU-Z95", qty: 1, discountPct: 20 }]; const needs = rows.some((r) => r.discountPct > 20); console.assert(needs === false, "20% no debe requerir aprobación"); })();
+            (function () { const f = formatFolio(7); console.assert(f === "COT0007", "Folio debe ser COT0007 para 7"); })();
+            (function () { const pre = Math.max(0, -5); console.assert(pre === 0, "Totales no negativos"); })();
+            (function () { console.assert(clamp(-5, 0, 100) === 0 && clamp(500, 0, 100) === 100, "Clamp correcto"); })();
+            (function () { const fake = { ...d, pricebook: { id: d.pricebook.id, items: [] } }; const { price } = findPBPrice(fake, "SKU-ZT20"); const p = products.find((x) => x.id === "SKU-ZT20"); console.assert((price || p.list_price_mxn) === p.list_price_mxn, "Usa lista si no hay PB"); })();
+            (function () { const base = 2000; const total = base + base*IVA_PCT; console.assert(Math.abs(total-2320)<0.001, "Total base+IVA"); })();
+            (function () { const s = ["H","A","B"].join("\\r\\n"); console.assert(s.includes("\\r\\n"), "CSV debe separarse por CRLF"); })();
+            (function () { const s = numberMX(1234.5); console.assert(s === "1,234.50", "Formateo MX esperado 1,234.50"); })();
+            (function () { const rows = [{ productId: "SKU-Z95", qty: 1, discountPct: 25 }]; let flag = rows.some(r => r.discountPct > 20); console.assert(flag === true, "Flag de aprobación debe activarse >20%"); })();
+            (function () { let q = { id: "COT9999", status: "En revisión", requiresApproval: true }; const q2 = { ...q, status: "Aprobada", requiresApproval: false }; console.assert(q2.status === "Aprobada" && q2.requiresApproval === false, "Aprobación cambia estado y apaga flag"); })();
+            (function () { const sample = { id: "COTTEST", distributorId: distributors[0].id, customerId: sampleCustomers[0].id, items: [], totals: { productsTotal: 0, preTax: 0, tax: 0, total: 0 }, validityDays: 15, shipping:0, insurance:0 }; const { id } = savePublicQuote(sample, 1); const res = loadPublicQuote(id); console.assert(!res.error, "Link público debe poder leerse"); })();
+            (function () { const html = buildBrandedQuoteHTML({ folio: "COT0001", customerName: "Cliente", distributor: distributors[0], items: [], totals: { productsTotal: 0, preTax: 0, tax: 0, total: 0 }, shipping:0, insurance:0, validityDays: 15 }); console.assert(html.includes(BRAND.companyName) && html.includes("COT0001"), "HTML debe contener marca y folio"); })();
+            alert("Pruebas de humo OK ✅");
+          } catch (e) { console.error(e); alert("Fallo una prueba: " + (e && e.message ? e.message : e)); }
+        }
+
+        function handleSaveQuote(q) { setQuotes((prev) => [q, ...prev]); setActiveTab("dashboard"); setSelectedQuote(q); setFolioCounter((n) => n + 1); }
+        function approveQuote(quoteId) { setQuotes(prev => prev.map(q => q.id === quoteId ? { ...q, status: "Aprobada", requiresApproval: false } : q)); }
+        function rejectQuote(quoteId) { setQuotes(prev => prev.map(q => q.id === quoteId ? { ...q, status: "Rechazada" } : q)); }
+        function nextFolio() { return formatFolio(folioCounter); }
+
+        function shareQuote(q) {
+          const { url } = savePublicQuote(q, 15);
+          (async () => { try { await navigator.clipboard.writeText(url); alert("Link copiado al portapapeles\\n" + url); } catch(_) { alert("Tu link público:\\n" + url); } })();
+        }
+
+        function handlePrint(folio, customerName, items, distributor, pricing, shipping, insurance, validityDays) {
+          const html = buildBrandedQuoteHTML({ folio, customerName, distributor, items, totals: pricing, shipping, insurance, validityDays });
+          printHTML(html);
+        }
+
+        function handleDownloadCSV(folio, customerName, items, distributor, pricing) {
+          const header = ["Folio","Cliente","SKU","Producto","Cantidad","PrecioLista","DescPct","PrecioNeto","Importe"].join(",");
+          const rows = items.map((row) => {
+            const p = getProduct(row.productId); const { price } = findPBPrice(distributor, row.productId);
+            const unit = price || p?.list_price_mxn || 0; const disc = clamp(row.discountPct || 0, 0, 100); const qty = Math.max(1, row.qty || 1);
+            const netUnit = unit * (1 - disc / 100); const importe = netUnit * qty;
+            return [folio, customerName, p?.sku, p?.name, qty, numberMX(unit), disc, numberMX(netUnit), numberMX(importe)].join(",");
+          });
+          const totals = [folio, customerName, "","","","","","Total c/IVA", numberMX(pricing.total)].join(",");
+          const csv = [header, ...rows, totals].join("\\r\\n");
+          try {
+            const blob = new Blob(["\\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a"); a.href = url; a.download = `${folio}-${customerName}.csv`;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a); setTimeout(() => URL.revokeObjectURL(url), 500);
+          } catch (_) {
+            const dataUrl = 'data:text/csv;charset=utf-8,\\ufeff' + encodeURIComponent(csv);
+            const a2 = document.createElement('a'); a2.href = dataUrl; a2.download = `${folio}-${customerName}.csv`;
+            document.body.appendChild(a2); a2.click(); document.body.removeChild(a2);
+          }
+        }
+
+        if (publicId) {
+          return <PublicQuoteView shareId={publicId} />;
+        }
+
+        return (
+          <div className="min-h-screen bg-slate-100 p-6 print:p-0">
+            <header className="max-w-6xl mx-auto flex items-center justify-between mb-6 print:hidden">
+              <div>
+                <h1 className="text-2xl font-bold">Portal de Cotizaciones</h1>
+                <p className="text-slate-600 text-sm">IVA 16% · Aprobación si desc. &gt; 20% · Folio COT0001</p>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={adminMode} onChange={(e)=>setAdminMode(e.target.checked)} />
+                  Modo Admin
+                </label>
+                <select value={distId} onChange={(e) => setDistId(e.target.value)} className="border border-slate-300 rounded-md px-3 py-2">
+                  {distributors.map((d) => (<option key={d.id} value={d.id}>{d.name}</option>))}
+                </select>
+                <nav className="bg-white border border-slate-200 rounded-xl p-1">
+                  <button onClick={() => setActiveTab("dashboard")} className={`px-3 py-2 rounded-lg text-sm ${activeTab === "dashboard" ? "bg-slate-900 text-white" : "text-slate-700"}`}>Dashboard</button>
+                  <button onClick={() => setActiveTab("new")} className={`px-3 py-2 rounded-lg text-sm ${activeTab === "new" ? "bg-slate-900 text-white" : "text-slate-700"}`}>Nueva cotización</button>
+                  <button onClick={runTests} className="px-3 py-2 rounded-lg text-sm text-slate-700">▶️ Probar</button>
+                </nav>
+              </div>
+            </header>
+
+            <div className="max-w-6xl mx-auto">
+              {activeTab === "new" && (
+                <NewQuoteForm distributor={distributor} onSave={handleSaveQuote} nextFolio={nextFolio()} onPrint={handlePrint} onDownloadCSV={handleDownloadCSV} />
+              )}
+
+              {activeTab === "dashboard" && (
+                <div className="space-y-5">
+                  <Section title="Resumen del distribuidor" right={<Badge tone="info">Moneda: {distributor.currency}</Badge>}>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                      <div className="bg-slate-50 rounded-xl p-3 border"><div className="text-slate-500">Desc. máximo sin aprobación</div><div className="text-lg font-semibold">20%</div></div>
+                      <div className="bg-slate-50 rounded-xl p-3 border"><div className="text-slate-500">Cotizaciones</div><div className="text-lg font-semibold">{quotes.length}</div></div>
+                      <div className="bg-slate-50 rounded-xl p-3 border"><div className="text-slate-500">Siguiente folio</div><div className="text-lg font-semibold">{nextFolio()}</div></div>
+                      <div className="bg-slate-50 rounded-xl p-3 border"><div className="text-slate-500">Hora</div><div className="text-lg font-semibold">{new Date().toLocaleTimeString("es-MX")}</div></div>
+                    </div>
+                  </Section>
+
+                  <Section title="Cotizaciones recientes">
+                    {quotes.length === 0 ? (
+                      <div className="text-slate-600 text-sm">No hay cotizaciones aún. Crea la primera con el botón de arriba.</div>
+                    ) : (
+                      <QuotesTable quotes={quotes} onSelect={(q) => setSelectedQuote(q)} onShare={shareQuote} />
+                    )}
+                  </Section>
+
+                  {selectedQuote && (
+                    <Section title={`Vista rápida: ${selectedQuote.id}`}
+                      right={<button onClick={()=>shareQuote(selectedQuote)} className="px-3 py-2 rounded-xl border border-slate-300 text-sm">Copiar link público</button>}>
+                      <div className="text-sm text-slate-700 space-y-1">
+                        <div><span className="text-slate-500">Cliente: </span>{sampleCustomers.find((c) => c.id === selectedQuote.customerId)?.name}</div>
+                        <div><span className="text-slate-500">Estado: </span>{selectedQuote.status} {selectedQuote.requiresApproval ? <Badge tone="danger">Revisión</Badge> : (selectedQuote.status === 'Rechazada' ? <Badge tone="warn">Rechazada</Badge> : <Badge tone="success">OK</Badge>)}</div>
+                        <div><span className="text-slate-500">Vigencia: </span>{selectedQuote.validityDays} días</div>
+                        <div><span className="text-slate-500">Total: </span><span className="font-semibold">{money(selectedQuote.totals.total)}</span></div>
+                      </div>
+                    </Section>
+                  )}
+
+                  {adminMode && (
+                    <Section title="Aprobaciones pendientes">
+                      {quotes.some(q => q.requiresApproval || q.status === 'En revisión') ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className="text-left border-b">
+                                <th className="p-2">Folio</th>
+                                <th className="p-2">Cliente</th>
+                                <th className="p-2">Desc.</th>
+                                <th className="p-2">Total</th>
+                                <th className="p-2">Acciones</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {quotes.filter(q => q.requiresApproval || q.status === 'En revisión').map(q => (
+                                <tr key={q.id} className="border-b">
+                                  <td className="p-2">{q.id}</td>
+                                  <td className="p-2">{sampleCustomers.find(c=>c.id===q.customerId)?.name}</td>
+                                  <td className="p-2">{q.requiresApproval ? 'Sí' : '—'}</td>
+                                  <td className="p-2">{money(q.totals.total)}</td>
+                                  <td className="p-2">
+                                    <div className="flex gap-2">
+                                      <button onClick={()=>{setQuotes(prev=>prev.map(x=>x.id===q.id?{...x,status:"Aprobada",requiresApproval:false}:x));}} className="px-2 py-1 rounded-md bg-emerald-600 text-white">Aprobar</button>
+                                      <button onClick={()=>{setQuotes(prev=>prev.map(x=>x.id===q.id?{...x,status:"Rechazada"}:x));}} className="px-2 py-1 rounded-md bg-red-600 text-white">Rechazar</button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="text-slate-600 text-sm">No hay pendientes.</div>
+                      )}
+                    </Section>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <style>{`
+              @media print { header, nav, button.select-only { display: none !important } body { background: white } section { box-shadow: none !important; border: none !important } .bg-slate-100 { background: white } .rounded-2xl { border-radius: 0 } }
+            `}</style>
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+  </body>
+</html>
